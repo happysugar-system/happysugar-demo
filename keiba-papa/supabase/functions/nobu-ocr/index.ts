@@ -82,8 +82,7 @@ Deno.serve(async req=>{
   const key=Deno.env.get("OPENAI_API_KEY");
   if(!key)return reply(503,{error:"AI接続キー未設定"});
   stage="configuration";
-  const cap=Number(Deno.env.get("NOBU_OCR_MONTHLY_LIMIT")||"4");
-  if(!Number.isInteger(cap)||cap<1||cap>30)return reply(503,{error:"AI利用枠設定を確認してください"});
+  const cap=null; // No monthly reading cap; record each new AI request.
   if(req.method==="GET")return reply(200,{ready:true,cap,version:3,layoutVersion:4});
   stage="validate_image";
   let data;try{data=JSON.parse(raw)}catch{return reply(400,{error:"不正なデータ"})}
@@ -93,10 +92,10 @@ Deno.serve(async req=>{
   if(layoutVersion!==undefined&&layoutVersion!==4)return reply(400,{error:"読み取り方式が不正です"});
   if(layoutVersion===4&&detailImages.length!==3&&detailImages.length!==0)return reply(400,{error:"馬名照合画像が不足しています"});
   stage="quota";
-  const quota=await fetch(url+"/rest/v1/rpc/nobu_reserve_ocr",{method:"POST",headers:hdr,body:JSON.stringify({p_limit:cap}),signal:AbortSignal.timeout(8000)});
-  if(!quota.ok)return reply(503,{error:"月間利用枠の確認に失敗"});
+  const quota=await fetch(url+"/rest/v1/rpc/nobu_reserve_ocr",{method:"POST",headers:hdr,body:JSON.stringify({p_limit:0}),signal:AbortSignal.timeout(8000)});
+  if(!quota.ok)return reply(503,{error:"利用回数の記録に失敗"});
   const used=await quota.json();
-  if(used==null)return reply(429,{error:"月間読取り上限に達しました"});
+  if(!Number.isInteger(used)||used<1)return reply(503,{error:"利用回数の記録に失敗"});
   stage="openai";console.info("nobu-ocr stage openai");
   const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json"},body:JSON.stringify({model:"gpt-4.1-mini",store:false,max_output_tokens:11000,input:[{role:"user",content:[{type:"input_text",text:layoutVersion===4?prompt+" "+layoutPrompt+(gridDetected?" 紙面の格子から最上段を推定した拡大部分を添付。全体像で対象レースを再確認する。":" 格子未確定。全体画像からレース境界を確認する。"):prompt},{type:"input_image",image_url:image,detail:"high"},...detailImages.flatMap((img,i)=>[{type:"input_text",text:layoutVersion===4?["馬番・馬名欄の拡大。rosterの根拠。","対象レースの右側の馬柱。各馬番を読み直す。","対象レースの左側の馬柱と単評。各馬番を読み直す。"][i]:"同じ紙面の拡大部分 "+(i+1)+"。全体と照合し重複を数えない。"},{type:"input_image",image_url:img,detail:"high"}])]}],text:{format:{type:"json_schema",name:"newspaper_page",strict:true,schema:layoutVersion===4?layoutSchema:schema}}}),signal:AbortSignal.timeout(85000)});
   if(!r.ok)return reply(502,{error:"AI読取りエラー "+r.status+"。自動再試行はしません",used,cap});
