@@ -181,11 +181,55 @@ function makeOCRImage(source,rect=[0,0,source.width,source.height],limit=1250000
  throw Error("画像を送信可能なサイズに調整できませんでした。1レース分の紙面を選んでください");
 }
 async function ocrSource(p,high){if(image)return image;if(!high||!pdf)return $("canvas");const pg=await pdf.getPage(p),v=pg.getViewport({scale:1}),vp=pg.getViewport({scale:Math.min(5,4200/Math.max(v.width,v.height))}),c=document.createElement("canvas");c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);await pg.render({canvasContext:c.getContext("2d"),viewport:vp}).promise;return c}
-function detectNewspaperGrid(g,w,h){
+function refineHorseColumns(g,w,h,top,bottom,cols){
+ if(!bottom)return null;
+ const read=(x,y)=>g[y*w+x],height=bottom.y-top.y;
+ if(height<h*.22)return null;
+ let best=null;
+ for(let i=0;i<cols.length-1;i++){
+  const step=cols[i+1]-cols[i];if(step<w*.045||step>w*.14)continue;
+  const run=[cols[i],cols[i+1]];let last=run[1];
+  for(let j=i+2;j<cols.length;j++){const gap=cols[j]-last;if(gap<step*.90)continue;if(gap>step*1.10)break;run.push(cols[j]);last=cols[j]}
+  if(run.length>=5&&(!best||run.length>best.run.length))best={run,step};
+ }
+ if(!best)return null;
+ const {run,step}=best,half=step/2;
+ const extended=run.slice();
+ for(let k=0;k<2;k++){const last=extended.at(-1),p=cols.find(x=>x>last&&Math.abs(x-last-half)<half*.20);if(p===undefined)break;extended.push(p)}
+ for(let k=0;k<1;k++){const first=extended[0],p=cols.slice().reverse().find(x=>x<first&&Math.abs(first-x-half)<half*.20);if(p===undefined)break;extended.unshift(p)}
+ // Detect thin horse dividers in the middle of the wider frame columns.
+ const topY=top.y+height*.10,botY=bottom.y-height*.14;
+ function lineNear(x,center,radius,thin=false){let best={score:0,x};const y0=Math.max(7,Math.round(center-height*.085)),y1=Math.min(h-7,Math.round(center+height*.085));
+  for(let xx0=Math.round(x-radius);xx0<=x+radius;xx0++)for(const slope of [-.04,-.02,0,.02,.04]){let hits=0,n=0;
+   for(let y=y0;y<y1;y+=2){const xx=Math.round(xx0+(y-center)*slope);if(xx<6||xx>=w-6)continue;
+    const v=thin?read(xx,y):Math.min(read(xx-1,y),read(xx,y),read(xx+1,y)),b=(read(xx-4,y)+read(xx+4,y))/2;
+    hits+=v<(thin?180:150)&&b-v>(thin?15:25)?1:0;n++}
+   const score=hits/Math.max(1,n);if(score>best.score)best={score,x:xx0};
+  }return best
+ }
+ const groups=[];for(let i=0;i<extended.length;i++){const x=extended[i],t=lineNear(x,topY,half*.12),b=lineNear(x,botY,half*.48);
+  if(t.score<.64||b.score<.62)return null;groups.push({top:t.x,bottom:b.x});}
+ if(groups.some((p,i)=>i>0&&(p.top<=groups[i-1].top||p.bottom<=groups[i-1].bottom)))return null;
+ let middles=[],full=0,confirmed=0;
+ for(let i=0;i<groups.length-1;i++){const a=groups[i],b=groups[i+1],gap=b.top-a.top;
+  if(Math.abs(gap-step)<=step*.15){full++;const xt=(a.top+b.top)/2,xb=(a.bottom+b.bottom)/2,m=lineNear(xt,topY,half*.14,true);if(m.score>=.42)confirmed++;
+   middles.push({i,top:xt,bottom:xb});
+  }else if(Math.abs(gap-half)>half*.28)return null;
+ }
+ if(full<4||confirmed<Math.ceil(full*.6))return null;
+ const bounds=[];for(let i=0;i<groups.length;i++){bounds.push(groups[i]);const m=middles.find(x=>x.i===i);if(m)bounds.push(m)}
+ if(bounds.length<9||bounds.length>32)return null;
+ // Extrapolate each divider to the top and bottom of the detected race only.
+ const sy=Math.max(0,top.y-h*.006-Math.abs(top.slope)*w/2),ey=Math.min(h,bottom.y-Math.abs(bottom.slope)*w/2);
+ const xs=bounds.map(b=>{const slope=(b.bottom-b.top)/(botY-topY);return {top:(b.top+(sy-topY)*slope)/w,bottom:(b.top+(ey-topY)*slope)/w}});
+ if(xs.some((p,i)=>p.top<0||p.bottom<0||p.top>1||p.bottom>1||i>0&&(p.top-xs[i-1].top<half/w*.65||p.bottom-xs[i-1].bottom<half/w*.60)))return null;
+ return {start:sy/h,end:ey/h,headerEnd:Math.min(ey,top.y+height*.24)/h,bounds:xs};
+}
+function detectNewspaperGrid(g,w,h,edgeMode=false){
  const read=(x,y)=>g[y*w+x],center=w/2,x0=Math.round(w*.30),x1=Math.round(w*.93),peaks=[];
  const stroke=(v,b)=>v<140&&b-v>30;
  for(let slope=-.10;slope<=.1001;slope+=.01){
-  for(let y=Math.round(h*.06);y<h*.94;y+=2){
+  for(let y=Math.max(4,Math.round(h*(edgeMode ? .009 : .06)));y<h*(edgeMode ? .995 : .94);y+=2){
    let hits=0,n=0;for(let x=x0;x<x1;x+=2){const yy=Math.round(y+(x-center)*slope);if(yy<7||yy>=h-7)continue;let v=Math.min(read(x,yy-1),read(x,yy),read(x,yy+1)),b=(read(x,yy-6)+read(x,yy+6))/2;hits+=stroke(v,b)?1:0;n++}
    const score=hits/Math.max(1,n);if(score>=.55)peaks.push({y,slope,score});
   }
@@ -193,7 +237,7 @@ function detectNewspaperGrid(g,w,h){
  const lines=[];peaks.sort((a,b)=>b.score-a.score).forEach(p=>{if(!lines.some(q=>Math.abs(p.y-q.y)<h*.006))lines.push(p)});lines.sort((a,b)=>a.y-b.y);
  function columns(line){const out=[],yStart=line.y+Math.round(h*.008),yEnd=Math.min(h-2,line.y+Math.round(h*.073));
   if(yEnd-yStart<h*.04)return [];
-  for(let x=Math.round(w*.10);x<w*.95;x++){let best=0;for(const slope of [-.05,0,.05]){let hits=0,n=0;for(let y=yStart;y<yEnd;y+=2){let xx=Math.round(x+(y-line.y)*slope);if(xx<6||xx>=w-6)continue;let v=Math.min(read(xx-1,y),read(xx,y),read(xx+1,y)),b=(read(xx-5,y)+read(xx+5,y))/2;hits+=stroke(v,b)?1:0;n++}best=Math.max(best,hits/Math.max(1,n))}
+  for(let x=Math.max(6,Math.round(w*(edgeMode ? .008 : .10)));x<(edgeMode?w-6:w*.95);x++){let best=0;for(const slope of [-.05,0,.05]){let hits=0,n=0;for(let y=yStart;y<yEnd;y+=2){let xx=Math.round(x+(y-line.y)*slope);if(xx<6||xx>=w-6)continue;let v=Math.min(read(xx-1,y),read(xx,y),read(xx+1,y)),b=(read(xx-5,y)+read(xx+5,y))/2;hits+=stroke(v,b)?1:0;n++}best=Math.max(best,hits/Math.max(1,n))}
    if(best>=.80)out.push({x,score:best})}
   const picked=[];out.sort((a,b)=>b.score-a.score).forEach(p=>{if(!picked.some(q=>Math.abs(p.x-q.x)<w*.008))picked.push(p)});return picked.map(p=>p.x).sort((a,b)=>a-b)
  }
@@ -202,11 +246,32 @@ function detectNewspaperGrid(g,w,h){
  if(!top)return null;
  let bottom=null;for(const line of lines){if(line.y-top.y<h*.22||line.score<.74)continue;const c=columns(line),r=regularRun(c);if(r.length<4)continue;const changed=run.filter(x=>!c.some(z=>Math.abs(x-z)<w*.018)).length/run.length;if(changed>=.38){bottom=line;break}}
  // Only use a detected second header as a lower boundary. Otherwise keep the original bottom.
- return {top:Math.max(0,(top.y-h*.012-Math.abs(top.slope)*w/2)/h),headerLeft:Math.max(0,(run[0]-w*.035)/w),headerBottom:Math.min(1,(top.y+h*.15)/h),bottom:bottom?Math.min(1,(bottom.y-Math.abs(bottom.slope)*w/2)/h):1,secondHeader:!!bottom};
+ return {top:Math.max(0,(top.y-h*.012-Math.abs(top.slope)*w/2)/h),headerLeft:Math.max(0,(run[0]-w*.035)/w),headerBottom:Math.min(1,(top.y+h*.15)/h),bottom:bottom?Math.min(1,(bottom.y-Math.abs(bottom.slope)*w/2)/h):1,secondHeader:!!bottom,columnGrid:refineHorseColumns(g,w,h,top,bottom||(edgeMode&&top.y<h*.15?{y:Math.round(h*.985),slope:0}:null),cols)};
 }
-function findGrid(source,rect){try{const [x,y,w,h]=rect,c=document.createElement("canvas"),s=Math.min(1,1152/w,1600/h);c.width=Math.max(1,Math.round(w*s));c.height=Math.max(1,Math.round(h*s));if(c.width<400||c.height<300)return null;const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(source,x,y,w,h,0,0,c.width,c.height);const rgba=g.getImageData(0,0,c.width,c.height).data,gray=new Uint8Array(c.width*c.height);for(let i=0;i<gray.length;i++){const j=i*4;gray[i]=(rgba[j]+rgba[j+1]+rgba[j+2])/3}return detectNewspaperGrid(gray,c.width,c.height)}catch{return null}}
+function findGrid(source,rect){try{const [x,y,w,h]=rect,c=document.createElement("canvas"),s=Math.min(1,1152/w,1600/h);c.width=Math.max(1,Math.round(w*s));c.height=Math.max(1,Math.round(h*s));if(c.width<400||c.height<300)return null;const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(source,x,y,w,h,0,0,c.width,c.height);const rgba=g.getImageData(0,0,c.width,c.height).data,gray=new Uint8Array(c.width*c.height);for(let i=0;i<gray.length;i++){const j=i*4;gray[i]=(rgba[j]+rgba[j+1]+rgba[j+2])/3}const first=detectNewspaperGrid(gray,c.width,c.height);if(first?.columnGrid)return first;const nearEdge=detectNewspaperGrid(gray,c.width,c.height,true);return (nearEdge?.columnGrid&&nearEdge.top<.15)||(nearEdge&&nearEdge.top<.15&&(!first||first.top>.15))?nearEdge:first}catch{return null}}
+// A labelled image is generated locally; labels identify physical columns, not horse numbers.
+function columnMontage(source,rect,grid,ids,headerOnly){
+ const [x,y,w,h]=rect,gridHeight=grid.end-grid.start,stop=headerOnly?grid.headerEnd:grid.end;
+ const c=document.createElement("canvas"),slot=headerOnly?96:108,gap=10,labelH=32,fullSourceW=w*(grid.bounds.at(-1).top-grid.bounds[0].top)/(grid.bounds.length-1);
+ const panelH=Math.max(1,Math.min(headerOnly?440:1800,Math.round(h*(stop-grid.start)*slot/fullSourceW)));
+ c.width=ids.length*(slot+gap)+gap;c.height=panelH+labelH+gap;
+ const ctx=c.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,c.width,c.height);ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";
+ for(let j=0;j<ids.length;j++){const i=ids[j],left=grid.bounds[grid.bounds.length-2-i],right=grid.bounds[grid.bounds.length-1-i],dx=gap+j*(slot+gap);
+  ctx.fillStyle="#162e26";ctx.fillRect(dx,0,slot,labelH-2);ctx.fillStyle="#fff";ctx.font="bold 20px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText("C"+String(i+1).padStart(2,"0"),dx+slot/2,labelH/2);
+  for(let dy=0;dy<panelH;dy+=5){const dh=Math.min(5,panelH-dy),a=grid.start+(stop-grid.start)*dy/panelH,b=grid.start+(stop-grid.start)*(dy+dh)/panelH,at=((a+b)/2-grid.start)/gridHeight;
+   const sx=x+w*(left.top+(left.bottom-left.top)*at),ex=x+w*(right.top+(right.bottom-right.top)*at);
+   ctx.drawImage(source,sx,y+h*a,ex-sx,h*(b-a),dx,labelH+dy,slot,dh);
+  }
+ }
+ return makeOCRImage(c,undefined,850000,2400,1);
+}
 function imagePayload(source,high){const rect=cropRect(source),[x,y,w,h]=rect,img=makeOCRImage(source,rect,1050000,2400),detailImages=[];let grid=null;
- if(high){grid=findGrid(source,rect);const top=grid?grid.top:0,bottom=grid?grid.bottom:1,hy=grid?grid.headerBottom:Math.min(1,Math.max(.4,w/h*.35)),hl=grid?grid.headerLeft:0;
+ if(high){grid=findGrid(source,rect);
+  if(grid?.columnGrid){try{const count=grid.columnGrid.bounds.length-1,ids=Array.from({length:count},(_,i)=>i),half=Math.ceil(count/2);
+   const images=[columnMontage(source,rect,grid.columnGrid,ids,true),columnMontage(source,rect,grid.columnGrid,ids.slice(0,half),false),columnMontage(source,rect,grid.columnGrid,ids.slice(half),false)];
+   return {image:img,detailImages:images,layoutVersion:5,gridDetected:true,columnCount:count};
+  }catch{/* Fall back to existing layout before any paid request. */}}
+  const top=grid?grid.top:0,bottom=grid?grid.bottom:1,hy=grid?grid.headerBottom:Math.min(1,Math.max(.4,w/h*.35)),hl=grid?grid.headerLeft:0;
   const band=[x+w*hl,y+h*top,w*(1-hl),h*Math.max(.08,hy-top)];
   const ry=y+h*top,rh=h*(bottom-top),k=.58;
   const tiles=[band,[x+w*(1-k),ry,w*k,rh],[x,ry,w*k,rh]];
@@ -222,7 +287,7 @@ function saveOCRCache(hash,result){try{const key=cacheKey();if(!hash||!key||!val
 function validOCR(result){return !!result&&isObj(result.context)&&Array.isArray(result.horses)&&result.horses.length>0&&result.horses.length<=30&&result.horses.every(h=>isObj(h)&&Number.isInteger(h.number)&&h.number>=1&&h.number<=30&&(h.identityHold===true||typeof h.name==="string"&&h.name.trim()))&&new Set(result.horses.map(h=>h.number)).size===result.horses.length}
 async function checkAI(){const out=await ocrRequest("GET");if(out.ready!==true)throw Error("AI接続確認に失敗しました");return out}
 $("checkAI").onclick=async()=>{if(busy||!requireLogin())return;busy=true;buttons();try{status("AI接続設定を確認しています（画像送信・API課金なし）…");await checkAI();status("AI接続設定OK。APIキーの有効性と読取り結果は実際のAI読取りで確認します。")}catch(e){status(e.message)}finally{busy=false;buttons()}};
-async function readPages(pages){if(busy||!total||!requireLogin())return;if(cropActive()&&pages.length>1)return;const high=$("precision").checked,force=$("forceOCR").checked;if(!confirm(pages.length+"ページをAIで採点します。\n"+(force?"保存済み結果を使わず再読取りします。\n":"同じ写真の保存済み結果は無料で再利用します。\n")+"新規読取りは新聞画像をOpenAIに送信し、API利用料が発生します。"+(high?"高精度モードです。":"")+"\n続けますか？"))return;busy=true;buttons();$("ocrOverlay").hidden=false;document.querySelector("main").inert=true;let done=0,reused=0,checked=false;try{for(let p of pages){await draw(p);status("P"+p+" を画像処理中…（"+done+"/"+pages.length+"）");const source=await ocrSource(p,high),payload=imagePayload(source,high),hash=await fingerprint(payload,p);let result=force?null:cachedResult(hash);if(validOCR(result)){reused++;status("保存済み結果を再利用中（API課金なし）…")}else{if(!checked){status("AI接続設定を確認中（無料）…");const ready=await checkAI();if(ready.layoutVersion!==4)throw Error("新しいAI設定の反映を待ってからお試しください");checked=true}status("P"+p+" を読み取り中…（"+done+"/"+pages.length+"）");const out=await ocrRequest("POST",JSON.stringify({...payload,page:p,consent:true}));result=out.result;if(!validOCR(result))throw Error("馬番・馬名を確認できませんでした");saveOCRCache(hash,result)}accept(result,p);draftIsDemo=false;done++;scheduleSave(true);await flushDraft();status(done+"ページ完了（再利用 "+reused+"ページ・無料）。"+(result.identityReview?("馬名照合 "+result.identityReview.matched+"頭・採点保留 "+result.identityReview.held+"頭。"):"")+"未確認項目をチェックしてください。")}}catch(e){status(done+"ページ完了・停止："+e.message+"。自動再試行はしません。")}finally{$("forceOCR").checked=false;$("ocrOverlay").hidden=true;document.querySelector("main").inert=false;busy=false;buttons();if(done===pages.length&&done>0)$("resultCard").scrollIntoView({block:"start",behavior:"smooth"})}}
+async function readPages(pages){if(busy||!total||!requireLogin())return;if(cropActive()&&pages.length>1)return;const high=$("precision").checked,force=$("forceOCR").checked;if(!confirm(pages.length+"ページをAIで採点します。\n"+(force?"保存済み結果を使わず再読取りします。\n":"同じ写真の保存済み結果は無料で再利用します。\n")+"新規読取りは新聞画像をOpenAIに送信し、API利用料が発生します。"+(high?"高精度モードです。":"")+"\n続けますか？"))return;busy=true;buttons();$("ocrOverlay").hidden=false;document.querySelector("main").inert=true;let done=0,reused=0,checked=false;try{for(let p of pages){await draw(p);status("P"+p+" を画像処理中…（"+done+"/"+pages.length+"）");const source=await ocrSource(p,high),payload=imagePayload(source,high),hash=await fingerprint(payload,p);let result=force?null:cachedResult(hash);if(validOCR(result)){reused++;status("保存済み結果を再利用中（API課金なし）…")}else{if(!checked){status("AI接続設定を確認中（無料）…");const ready=await checkAI();if(ready.layoutVersion!==4||payload.layoutVersion===5&&ready.columnVersion!==5)throw Error("新しいAI設定の反映を待ってからお試しください");checked=true}status("P"+p+" を読み取り中…（"+done+"/"+pages.length+"）");const out=await ocrRequest("POST",JSON.stringify({...payload,page:p,consent:true}));result=out.result;if(!validOCR(result))throw Error("馬番・馬名を確認できませんでした");saveOCRCache(hash,result)}accept(result,p);draftIsDemo=false;done++;scheduleSave(true);await flushDraft();status(done+"ページ完了（再利用 "+reused+"ページ・無料）。"+(result.identityReview?("馬名照合 "+result.identityReview.matched+"頭・採点保留 "+result.identityReview.held+"頭。"):"")+"未確認項目をチェックしてください。")}}catch(e){status(done+"ページ完了・停止："+e.message+"。自動再試行はしません。")}finally{$("forceOCR").checked=false;$("ocrOverlay").hidden=true;document.querySelector("main").inert=false;busy=false;buttons();if(done===pages.length&&done>0)$("resultCard").scrollIntoView({block:"start",behavior:"smooth"})}}
 $("read").onclick=()=>readPages([page]);$("all").onclick=()=>readPages(Array.from({length:total},(_,i)=>i+1));
 $("demo").onclick=async()=>{if(busy||horses.length&&!confirm("現在のデータを検証データに置換しますか？"))return;if(!await beforeSwitch())return;reset(JSON.parse(JSON.stringify(P.context)),JSON.parse(JSON.stringify(P.samples)));draftIsDemo=true;$("noteTitle").value="";markEmpty();status("会話記録から再構成した検証データです。実紙面OCRではありません。")};
 $("add").onclick=()=>{horses.push({races:[],training:{}});opened.add(horses.length-1);editOpened.add(horses.length-1);render();scheduleSave()};
