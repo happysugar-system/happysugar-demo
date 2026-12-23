@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パパの勝馬ノート</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5f1;color:#20352f;font:15px system-ui,sans-serif}header{background:#153d30;color:#fff;padding:23px 18px}header small{color:#bed1c8}header h1{margin:4px 0;font-size:25px;letter-spacing:.04em}main{max-width:1050px;margin:auto;padding:16px}.card{background:#fff;border:1px solid #dfe5dc;border-radius:16px;padding:16px;margin-bottom:14px}h2{font-size:18px;margin:0 0 12px}button,.button{border:1px solid #c9d7cc;background:white;color:#153d30;border-radius:9px;padding:10px 13px;font:inherit;font-weight:bold;cursor:pointer}.primary{background:#176849;color:white;border-color:#176849}button:disabled{opacity:.45;cursor:not-allowed}input,select{font:inherit;max-width:100%;padding:9px;border:1px solid #cad4cc;border-radius:8px;background:white}input[type=checkbox]{width:18px;height:18px;vertical-align:middle}.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.row>*{min-width:0}.field{display:flex;flex-direction:column;gap:4px;flex:1;min-width:118px}small,.muted{color:#63756d;font-size:12px}.warn{color:#9a580a;background:#fff6df;border-radius:8px;padding:9px;margin:8px 0}.viewer{max-height:55vh;overflow:auto;background:#e9ede7;border-radius:8px;text-align:center}.viewer canvas{display:block;width:100%;height:auto}.score{color:#b42336;font-size:29px;font-weight:800}.horse{border-top:1px solid #e5eae5;padding:13px 0}.horse summary{cursor:pointer;list-style:none;display:flex;gap:10px;align-items:center;justify-content:space-between}.horse summary::-webkit-details-marker{display:none}.num{background:#e5eee7;border-radius:7px;min-width:32px;text-align:center;padding:5px;font-weight:bold}.name{font-weight:700;font-size:17px;flex:1}.mark{color:#b42336;font-weight:bold}.line{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid #f0f1ed}.section{background:#edf4ed;padding:9px;margin:12px 0;border-radius:8px;font-weight:bold}.edit{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:9px}.race{border:1px solid #e3e8e2;border-radius:9px;padding:10px;margin:8px 0}label{font-size:13px}textarea{width:100%;font:14px monospace;min-height:100px}a{color:#176849}@media print{header{background:white;color:black}.no-print{display:none!important}main{max-width:none;padding:0}.card{border:0}.horse{break-inside:avoid}details>div{display:block!important}}
+</style></head><body>
+<header><small>パパ専用・勝馬の分析ノート</small><h1>パパの勝馬ノート</h1><small>新聞の情報と、パパの独自採点ルール</small></header>
+<main>
+<div class="card no-print"><h2>1. 新聞を読み込む</h2><input type="file" id="paper" accept="application/pdf,image/*"><p class="muted">1レース分のPDF・写真を選択してください。別レースは新しく開始します。</p><div class="row"><button id="prev" disabled>前ページ</button><span id="page">未選択</span><button id="next" disabled>次ページ</button><button id="zoom">拡大</button></div><div class="viewer" id="viewer" style="margin-top:10px"><canvas id="canvas" hidden></canvas></div>
+<p id="mode" class="warn"></p><label><input id="consent" type="checkbox"> 読み取り時に新聞画像をOpenAIへ送信する（API利用料あり）</label><p class="row"><button id="read" class="primary" disabled>このページをAI読取り</button><button id="all" disabled>全ページをAI読取り</button></p><div id="status" role="status" aria-live="polite" class="muted">新聞を選択するか、下の検証データをお試しください。</div>
+</div>
+<div class="card no-print"><h2>2. 当日のレース情報</h2><div class="row" id="context"></div><p class="muted">読み取れない値は空欄のまま。馬場状態は当日の実際の発表値に変更できます。</p></div>
+<div class="card"><div class="row" style="justify-content:space-between"><h2>3. 採点結果</h2><button id="print" class="no-print">印刷・PDF保存</button></div><div class="row no-print"><button id="demo">パパの検証データ</button><button id="add">馬を追加</button><button id="clear">新しいレース</button><button id="export">データ保存</button><label class="button">データ読込み<input type="file" id="import" accept=".json,application/json" hidden></label></div><p id="overview" class="muted"></p><div id="horses"></div></div>
+<p class="muted no-print">※ 未確認値は加点・減点せず、暫定点と表示。調教コメント評価と紙面照合は最初の実地検証が必要です。<br><a href="./analysis.html">旧・紙面確認ツール</a></p>
+</main>
+<script>/* パパ式採点 v2 — 0.5点単位、未確認は別表示。 */
+(function(root){
+"use strict";
+const finish={1:1.5,2:1,3:.5},grade={1:1.5,2:1,3:.5};
+const weights={50:3,50.5:3,51:2,51.5:2,52:1,52.5:1,53:.5,54:0,54.5:0,55:0,55.5:0,56:0,56.5:0,57:-1,57.5:-1,58:-1.5,58.5:-1.5,59:-2,59.5:-2};
+const missing=v=>v===null||v===undefined||v==="";
+const num=v=>!missing(v)&&typeof v!=="boolean"&&Number.isFinite(Number(v));
+const bool=v=>v===true||v===false;
+const count=v=>num(v)&&Number.isInteger(Number(v))&&Number(v)>=0;
+const symbolFor=n=>{if(!n)return "—";let k=Math.round(Math.abs(n)*2);return (n>0?"○":"×").repeat(Math.floor(k/2))+(k%2?(n>0?"△":"／"):"")};
+function score(h,c={}){
+ const x={...c,...h},items=[],warnings=[];
+ const warn=s=>{if(!warnings.includes(s))warnings.push(s)};
+ const add=(group,label,points,source="rule",page=null)=>items.push({group,label,points,symbol:symbolFor(points),source,page});
+ const b=(l,p,s,pg)=>add("基礎",l,p,s,pg),t=(l,p,s,pg)=>add("調教",l,p,s,pg);
+ const target=Number(x.targetDistance);
+ if(!num(x.targetDistance)||target<=0)warn("今回の距離");
+ if(!x.venue)warn("開催競馬場");
+ const races=Array.isArray(x.races)?x.races.slice(0,4):[];
+ for(let i=0;i<4;i++){
+  const r=races[i],label="過去"+(i+1)+"走";
+  if(!r){warn(label+"：未確認");continue}
+  if(r.noRace===true)continue;
+  if(r.excluded===true)continue;
+  const p=Number(r.finish),d=Number(r.distance),g=Number(r.grade);
+  if(r.outsideTarget===true&&x.venue==="東京"){b(label+"：距離対象外",0,"rule",r.page);continue}
+  const validFinish=count(r.finish)&&p>0;
+  if(!validFinish){warn(label+"：着順");continue}
+  if(p>3){b(label+"：4着以下",0,"rule",r.page);continue}
+  if(r.outsideTarget===true){b(label+"：距離対象外",0,"rule",r.page)}
+  else if(!num(r.distance)||!num(x.targetDistance)){warn(label+"：距離")}
+  else if(Math.abs(d-target)<=200){
+   b(label+"： "+d+"m・"+p+"着",finish[p],"rule",r.page);
+   if(missing(r.grade))warn(label+"：格付け");else if(grade[g])b(label+"：G"+g,grade[g],"rule",r.page);
+   if(d>=target)b(label+"：同距離以上",.5,"rule",r.page);
+  }else b(label+"：距離対象外",0,"rule",r.page);
+  if(x.venue&&x.venue!=="東京"){
+   if(!r.venue)warn(label+"：過去開催場");
+   else if(r.venue===x.venue){b(label+"：同じ競馬場",.5,"rule",r.page);if(missing(r.grade))warn(label+"：格付け");else if(grade[g])b(label+"：同場重賞",.5,"rule",r.page)}
+  }
+ }
+ if(x.kanto===true)b("関東厩舎",-1);else if(!bool(x.kanto))warn("所属厩舎");
+ const a=Number(x.age),age={6:-.5,7:-1,8:-2,9:-3};
+ if(!count(x.age)||a<2)warn("年齢");else if(age[a])b(a+"歳",age[a]);else if(a>=10)warn("10歳以上のルール未確定");
+ if(x.gelding===true)b("セン馬",-.5);else if(!bool(x.gelding))warn("性別");
+ if(!count(x.intervalWeeks))warn("レース間隔");else if([1,2].includes(Number(x.intervalWeeks)))b("中"+x.intervalWeeks+"週",-.5);
+ if(x.excludedLastFour===true||races.some(r=>r&&r.excluded===true))b("4走以内競走除外",-.5);else if(!bool(x.excludedLastFour))warn("競走除外の有無");
+ if(x.jockeyChanged===true){
+  if(x.jockeyExempt===true)b("乗替：本人確認による減点免除",0,"manual");
+  else if(num(x.jockeyWinRateAtTrack)&&Number(x.jockeyWinRateAtTrack)>=0&&Number(x.jockeyWinRateAtTrack)<=1){if(Number(x.jockeyWinRateAtTrack)<.15)b("乗替・勝率15%未満",-.5);else b("乗替・勝率15%以上",0)}
+  else warn("乗替：過去3年の当該場勝率（未確認のため減点保留）");
+ }else if(!bool(x.jockeyChanged))warn("過去5走での騎乗経験");
+ if(x.restFlag===true){if(num(x.restMonths)&&Number(x.restMonths)>0)b("休養 "+x.restMonths+"ヶ月",-Math.ceil(Number(x.restMonths)/5)*.5);else warn("休養期間")}
+ else if(!bool(x.restFlag))warn("休養欄");
+ if(x.handicap===true){if(num(x.weight)&&Object.hasOwn(weights,Number(x.weight)))b("ハンデ "+x.weight+"kg",weights[Number(x.weight)]);else warn("斤量の値・ルール未確認")}
+ else if(!bool(x.handicap))warn("ハンデ戦かどうか");
+ if(["稍重","重"].includes(x.going)){
+  const q=x.heavyRecord||{};
+  if([q.first,q.second,q.third,q.other].every(count)){b("芝重実績：1着",Number(q.first));b("芝重実績：2・3着",(Number(q.second)+Number(q.third))*.5);b("芝重実績：着外",-Math.floor(Number(q.other)/3)*.5)}
+  else warn("芝重実績 1・2・3着、着外");
+ }else if(x.going==="不良")warn("不良馬場のルール未確定");else if(x.going!=="良")warn("当日の馬場状態");
+ const tr=x.training||{};
+ for(const [k,label,p] of [["rising","右上矢印",1],["bold","好タイム太字",1],["strong","単評：とても良い",1],["mild","単評：まあまあ良い",.5],["assistantCircle","調教助手の○",1],["jockeyCircle","騎手の○",.5]]){
+  if(!count(tr[k]))warn("調教："+label);else if(Number(tr[k])>0){for(let i=0;i<Number(tr[k])&&i<30;i++)t(label,p,k==="strong"||k==="mild"?"judgment":"rule",tr.page);if(Number(tr[k])>30)warn("調教印の件数が異常")}
+ }
+ if(Array.isArray(x.uncertain))x.uncertain.forEach(v=>{if(typeof v==="string"&&v.trim())warn(v)});
+ const base=items.filter(i=>i.group==="基礎").reduce((a,i)=>a+i.points,0),training=items.filter(i=>i.group==="調教").reduce((a,i)=>a+i.points,0);
+ return {base,training,total:base+training,items,warnings,complete:warnings.length===0};
+}
+const context={targetDistance:1800,venue:"東京",going:"良",handicap:false};
+const common={age:5,gelding:false,excludedLastFour:false,training:{rising:1,bold:0,strong:0,mild:1,assistantCircle:0,jockeyCircle:0}};
+const samples=[
+ {...common,number:1,name:"ニシノティアモ",kanto:true,intervalWeeks:15,restFlag:true,restMonths:3.5,jockeyChanged:false,races:[{distance:1800,finish:1,grade:3},{outsideTarget:true},{outsideTarget:true},{outsideTarget:true}],uncertain:["検証用再構成：過去3走の正確な着順・距離は未照合"]},
+ {...common,number:11,name:"ラヴァンダ",kanto:false,intervalWeeks:7,restFlag:false,jockeyChanged:true,jockeyExempt:true,races:[{distance:1600,finish:2,grade:3},{distance:1600,finish:1,grade:3},{outsideTarget:true},{outsideTarget:true}],training:{rising:1,bold:0,strong:1,mild:3,assistantCircle:0,jockeyCircle:0},uncertain:["検証用再構成：残り2走は未照合、乗替免除はパパの採点に合わせた手動扱い"]}
+];
+root.PapaScoreV2={score,symbolFor,samples,context};
+})(typeof window!=="undefined"?window:globalThis);
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), P=PapaScoreV2, gas=typeof google!=="undefined"&&google.script&&google.script.run;
+let ctx={},horses=[],pdf=null,image=null,page=1,total=0,busy=false,zoom=false,opened=new Set(),editOpened=new Set(),fileVersion=0;
+const venue=["東京","中山","京都","阪神","中京","新潟","福島","札幌","函館","小倉"];
+const contexts=[["targetDistance","距離(m)","num"],["venue","競馬場",venue],["going","馬場",["良","稍重","重","不良"]],["handicap","ハンデ戦","bool"]];
+const horseFields=[["number","馬番","num"],["name","馬名","text"],["age","年齢","num"],["kanto","関東厩舎","bool"],["gelding","セン馬","bool"],["intervalWeeks","中何週","num"],["restFlag","休養欄あり","bool"],["restMonths","休養(月)","num"],["jockeyChanged","過去5走で初騎乗","bool"],["jockeyWinRateAtTrack","当該場勝率(0〜1)","num"],["jockeyExempt","乗替減点免除(確認済)","bool"],["excludedLastFour","4走以内除外あり","bool"],["weight","斤量(kg)","num"]];
+const trainFields=[["rising","右上矢印"],["bold","好タイム太字"],["strong","単評○"],["mild","単評△"],["assistantCircle","助手○"],["jockeyCircle","騎手○"]];
+const raceFields=[["distance","距離(m)","num"],["finish","着順","num"],["grade","格付け",[["0","一般"],["1","G1"],["2","G2"],["3","G3"]]],["venue","競馬場",venue],["excluded","競走除外","bool"],["noRace","出走歴なし","bool"],["outsideTarget","距離対象外確認済","bool"]];
+function el(tag,txt,cls){let e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
+function field(o,[key,label,type],cb){let l=el("label",label,"field"),v=o[key],f;if(type==="bool"||Array.isArray(type)){f=el("select");let opts=type==="bool"?[["true","はい"],["false","いいえ"]]:type.map(s=>Array.isArray(s)?s:[s,s]);f.append(new Option("未確認",""));opts.forEach(([val,n])=>f.append(new Option(n,val)));f.value=v==null?"":String(v);f.onchange=()=>{o[key]=f.value===""?null:type==="bool"?f.value==="true":key==="grade"?Number(f.value):f.value;cb()}}
+else{f=el("input");f.type=type==="num"?"number":"text";if(type==="num")f.step="any";f.value=v??"";f.onchange=()=>{o[key]=f.value===""?null:type==="num"?Number(f.value):f.value;cb()}}l.append(f);return l}
+function section(parent,label){parent.append(el("div",label,"section"))}
+function inputs(parent,obj,defs){let wrap=el("div",undefined,"edit");defs.forEach(f=>wrap.append(field(obj,f,render)));parent.append(wrap)}
+function renderContext(){ $("context").replaceChildren(...contexts.map(f=>field(ctx,f,render))) }
+function render(){let root=$("horses");root.replaceChildren();$("overview").textContent=horses.length?horses.length+"頭・うち未確認あり "+horses.filter(h=>!P.score(h,ctx).complete).length+"頭｜馬番順（暫定点を含む）":"新聞を読取るか、検証データを表示してください。";
+ horses.forEach((h,i)=>{if(!Array.isArray(h.races))h.races=[];if(!isObj(h.training))h.training={};if(!isObj(h.heavyRecord))h.heavyRecord={};let r=P.score(h,ctx),d=el("details",undefined,"horse");d.open=opened.has(i);d.ontoggle=()=>{if(d.open)opened.add(i);else opened.delete(i)};let s=el("summary"),n=el("span",h.number??"—","num"),name=el("span",h.name||"馬名未確認","name");name.append(el("small","　基礎 "+r.base+" / 調教 "+r.training));s.append(n,name,el("span",(r.complete?"":"暫定 ") +r.total.toFixed(1),"score"));d.append(s);let body=el("div");
+ if(r.warnings.length){let w=el("div","要確認："+r.warnings.join("、"),"warn");body.append(w)}
+ for(const g of ["基礎","調教"]){section(body,g+" "+(g==="基礎"?r.base:r.training).toFixed(1)+"点");r.items.filter(x=>x.group===g).forEach(x=>{let row=el("div",undefined,"line");row.append(el("span",x.label+(x.page?"（P"+x.page+"）":"")),el("span",x.symbol+" "+(x.points>0?"+":"")+x.points.toFixed(1),"mark"));body.append(row)})}
+ let edit=el("details");edit.open=editOpened.has(i);edit.ontoggle=()=>{if(edit.open)editOpened.add(i);else editOpened.delete(i)};edit.className="no-print";edit.append(el("summary","読取り内容を確認・修正"));inputs(edit,h,horseFields);h.races??=[];for(let k=0;k<4;k++){if(!isObj(h.races[k]))h.races[k]={};let box=el("div",undefined,"race");box.append(el("strong","過去"+(k+1)+"走"));inputs(box,h.races[k],raceFields);edit.append(box)}
+ h.heavyRecord??={};section(edit,"芝重実績");inputs(edit,h.heavyRecord,[["first","1着回数","num"],["second","2着回数","num"],["third","3着回数","num"],["other","着外回数","num"]]);h.training??={};section(edit,"調教印・単評の件数");inputs(edit,h.training,trainFields.map(([k,l])=>[k,l,"num"]));if(h.training.evidence)edit.append(el("p","単評根拠："+h.training.evidence));if(Array.isArray(h.uncertain)&&h.uncertain.length){edit.append(el("p","読取り確認メモ："+h.uncertain.join("、")));let confirm=el("button","確認メモを解消（確認済みの場合のみ）");confirm.onclick=()=>{h.uncertain=[];render()};edit.append(confirm)}let del=el("button","この馬を削除");del.onclick=()=>{if(confirm("この馬を削除しますか？")){horses.splice(i,1);opened.clear();editOpened.clear();render()}};edit.append(del);body.append(edit);d.append(body);root.append(d)})}
+function reset(c,h){ctx=c;horses=h;opened=new Set();editOpened=new Set();renderContext();render()}
+function status(s){$("status").textContent=s}
+function buttons(){["read","all"].forEach(k=>$(k).disabled=!gas||busy||!total||!$("consent").checked);$("prev").disabled=busy||page<=1;$("next").disabled=busy||page>=total;["paper","consent","demo","add","clear","import","export","print"].forEach(k=>$(k).disabled=busy)}
+$("mode").textContent=gas?"AI読み取り接続版：本人確認・API設定が必要です。":"無料確認版：PDF表示・採点・修正は可能。AI読取りは専用の非公開版で有効化します。";
+if(window.pdfjsLib)pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+async function draw(p){let c=$("canvas"),g=c.getContext("2d");if(pdf){let pg=await pdf.getPage(p),v=pg.getViewport({scale:1}),scale=Math.min(3,2800/Math.max(v.width,v.height));v=pg.getViewport({scale});c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);await pg.render({canvasContext:g,viewport:v}).promise}else if(image){let scale=Math.min(1,2800/Math.max(image.width,image.height));c.width=Math.round(image.width*scale);c.height=Math.round(image.height*scale);g.drawImage(image,0,0,c.width,c.height)}else return;page=p;c.hidden=false;$("page").textContent=p+" / "+total+" ページ";buttons()}
+$("paper").onchange=async()=>{let f=$("paper").files[0];if(!f)return;if(horses.length&&!confirm("別レースの新聞を開く場合、現在の採点を消去してください。現在の採点を保持して新しいファイルを開きますか？")){$("paper").value="";return}busy=true;buttons();const ver=++fileVersion;try{if(f.size>50*1024*1024)throw Error("50MB以下のファイルを選んでください");pdf=null;image=null;total=0;if(f.type==="application/pdf"||/\.pdf$/i.test(f.name)){if(!window.pdfjsLib)throw Error("PDFライブラリを読み込めません");pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;total=pdf.numPages}else{let url=URL.createObjectURL(f);try{image=await new Promise((res,rej)=>{let i=new Image();i.onload=()=>res(i);i.onerror=()=>rej(Error("画像を開けません"));i.src=url});total=1}finally{URL.revokeObjectURL(url)}}if(ver!==fileVersion)return;await draw(1);status("表示完了。必要なページを読取れます。")}catch(e){total=0;$("canvas").hidden=true;status(e.message)}finally{busy=false;buttons()}};
+async function nav(p){busy=true;buttons();try{await draw(p)}catch(e){status(e.message)}finally{busy=false;buttons()}}
+$("prev").onclick=()=>nav(page-1);$("next").onclick=()=>nav(page+1);$("zoom").onclick=()=>{zoom=!zoom;$("canvas").style.width=zoom?"170%":"100%";$("zoom").textContent=zoom?"縮小":"拡大"};$("consent").onchange=buttons;
+function isObj(x){return x&&typeof x==="object"&&!Array.isArray(x)}
+function merge(old,newer,conflicts,path=""){for(const [k,v] of Object.entries(newer||{})){if(["__proto__","constructor","prototype","uncertain"].includes(k)||v==null||v==="")continue;let a=old[k],p=path+k;if(a==null||a===""){old[k]=v;continue}if(k==="page")continue;if(isObj(a)&&isObj(v))merge(a,v,conflicts,p+".");else if(Array.isArray(a)&&Array.isArray(v)){v.forEach((item,i)=>{if(item==null)return;if(a[i]==null)a[i]=item;else if(isObj(a[i])&&isObj(item))merge(a[i],item,conflicts,p+"."+i+".");else if(JSON.stringify(a[i])!==JSON.stringify(item))conflicts.push(p+" の内容が異なります")})}else if(JSON.stringify(a)!==JSON.stringify(v))conflicts.push(p+" の読取り値が異なります（既存値を保持）")}}
+function accept(result,p){if(!result||!Array.isArray(result.horses))throw Error("読取り形式が不正");let conflicts=[],candidate=JSON.parse(JSON.stringify(ctx));merge(candidate,result.context,conflicts);if(conflicts.length)throw Error("別レースまたはレース情報不一致："+conflicts.join("、")+"。内容を確認してから再実行してください");ctx=candidate;result.horses.forEach(h=>{if(!isObj(h))return;let existing=horses.find(z=>h.number!=null&&z.number!=null&&String(z.number)===String(h.number));let w=Array.isArray(h.uncertain)?h.uncertain.filter(x=>typeof x==="string"):[];if(!h.number||!h.name)w.push("P"+p+" 馬番または馬名未確認");if(existing&&existing.name&&h.name&&existing.name!==h.name){existing.uncertain??=[];existing.uncertain.push("P"+p+" 馬番と馬名の不一致");return}if(!existing){h.uncertain=w;horses.push(h)}else{merge(existing,h,w);existing.uncertain=[...new Set([...(existing.uncertain||[]),...w])]}});horses.sort((a,b)=>(a.number??999)-(b.number??999));opened.clear();editOpened.clear();renderContext();render()}
+function call(img,p){return new Promise((resolve,reject)=>google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(Error(e.message))).readNewspaperPage(img,p,$("consent").checked))}
+async function readPages(pages){if(!gas||busy||!$("consent").checked)return;if(!confirm(pages.length+"ページをAIに送信します。API利用料が発生します。続けますか？"))return;busy=true;buttons();let done=0;try{for(let p of pages){await draw(p);status("P"+p+" を読み取り中…（"+done+"/"+pages.length+"）");let data=$("canvas").toDataURL("image/jpeg",.9);if(data.length>4000000) data=$("canvas").toDataURL("image/jpeg",.75);let out=await call(data,p);accept(out.result,p);done++;status(done+"ページ完了。未確認項目をチェックしてください。")}}catch(e){status(done+"ページ完了・停止："+e.message+"。自動再試行はしません。")}finally{busy=false;buttons()}}
+$("read").onclick=()=>readPages([page]);$("all").onclick=()=>readPages(Array.from({length:total},(_,i)=>i+1));
+$("demo").onclick=()=>{if(horses.length&&!confirm("現在のデータを検証データに置換しますか？"))return;reset(JSON.parse(JSON.stringify(P.context)),JSON.parse(JSON.stringify(P.samples)));status("会話記録から再構成した検証データです。実紙面OCRではありません。")};
+$("add").onclick=()=>{horses.push({races:[],training:{}});opened.add(horses.length-1);editOpened.add(horses.length-1);render()};
+$("clear").onclick=()=>{if(confirm("現在の採点と新聞を消去しますか？")){reset({},[]);pdf=null;image=null;total=0;page=1;$("paper").value="";$("canvas").hidden=true;$("page").textContent="未選択";buttons();status("新しいレースを開始できます。")}};
+$("export").onclick=()=>{let a=el("a"),u=URL.createObjectURL(new Blob([JSON.stringify({version:2,context:ctx,horses},null,2)],{type:"application/json"}));a.href=u;a.download="papa-race.json";a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
+$("import").onchange=async()=>{try{let f=$("import").files[0];if(!f)return;if(horses.length&&!confirm("現在の採点を置換しますか？"))return;if(f.size>1000000)throw Error("ファイルが大きすぎます");let a=JSON.parse(await f.text());if(a.version!==2||!isObj(a.context)||!Array.isArray(a.horses)||a.horses.length>30||a.horses.some(h=>!isObj(h)))throw Error("保存形式が異なります");reset(a.context,a.horses)}catch(e){status("読込みエラー："+e.message)}finally{$("import").value=""}};
+$("print").onclick=()=>{document.querySelectorAll(".horse").forEach(d=>d.open=true);window.print()};
+reset({},[]);buttons();
+</script></body></html>
